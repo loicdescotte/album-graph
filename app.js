@@ -498,6 +498,8 @@
     url.searchParams.set('band', name);
     history.replaceState(null, '', url);
     try { await searchArtist(name); } catch (err) { setStatus(`Erreur : ${err.message}`, true); }
+    // événement GoatCounter : quels groupes sont recherchés
+    window.goatcounter?.count?.({ path: `recherche/${norm(name).replace(/ /g, '-')}`, title: name, event: true });
   });
 
   el.select.addEventListener('change', () => pickCandidate(Number(el.select.value)).catch((err) => setStatus(`Erreur : ${err.message}`, true)));
