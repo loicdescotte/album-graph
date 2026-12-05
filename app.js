@@ -1,6 +1,6 @@
-/* Album Graph — classement de discographie + courbe chronologique.
- * Données : MusicBrainz (API publique, CORS) + Cover Art Archive.
- * Aucune dépendance de build : déployable tel quel sur GitHub Pages. */
+/* Album Graph — discography ranking + chronological curve.
+ * Data: MusicBrainz (public API, CORS) + Cover Art Archive.
+ * No build step: deployable as-is on GitHub Pages. */
 (() => {
   'use strict';
 
@@ -22,9 +22,9 @@
 
   // ---------- State ----------
   let candidates = [];
-  const rawCache = new Map(); // mbid -> release groups bruts
+  const rawCache = new Map(); // mbid -> raw release groups
   let state = null;           // { key, name, mbid, fetched:[], manual:[], removed:[], order:[] }
-  let prevY = new Map();      // id -> y précédent, pour l'animation
+  let prevY = new Map();      // id -> previous y, for the animation
   let sortable = null;
 
   // ---------- Utils ----------
@@ -39,7 +39,7 @@
 
   let lastMbCall = 0;
   async function mbFetch(path) {
-    // MusicBrainz limite à ~1 requête / seconde
+    // MusicBrainz allows ~1 request / second
     const wait = lastMbCall + 1100 - Date.now();
     if (wait > 0) await sleep(wait);
     lastMbCall = Date.now();
@@ -49,23 +49,23 @@
     return res.json();
   }
 
-  // ---------- Persistance ----------
+  // ---------- Persistence ----------
   const load = (key) => { try { return JSON.parse(localStorage.getItem(STORE_PREFIX + key)); } catch { return null; } };
   function save() {
     if (!state) return;
     const { key, name, mbid, manual, removed, order } = state;
     try { localStorage.setItem(STORE_PREFIX + key, JSON.stringify({ name, mbid, manual, removed, order })); }
-    catch (e) { setStatus('Stockage local plein : le classement ne sera pas conservé (image trop lourde ?).', true); }
+    catch (e) { setStatus('Local storage is full: the ranking will not be saved (image too large?).', true); }
   }
 
-  // ---------- Recherche ----------
+  // ---------- Search ----------
   async function searchArtist(name) {
-    setStatus(`Recherche de « ${name} »…`);
+    setStatus(`Searching for “${name}”…`);
     el.picker.hidden = true;
     const data = await mbFetch(`/artist?query=${encodeURIComponent(`artist:"${name}"`)}&limit=10`);
     candidates = (data.artists || []).filter((a) => a.score >= 50);
     if (!candidates.length) {
-      setStatus(`Aucune donnée publique trouvée pour « ${name} ». Ajoutez les albums manuellement ci-dessous.`);
+      setStatus(`No public data found for “${name}”. Add albums manually below.`);
       openArtist({ key: `manual:${norm(name)}`, name, mbid: null });
       el.addDetails.open = true;
       return;
@@ -85,10 +85,10 @@
 
   async function fetchReleaseGroups(mbid) {
     if (rawCache.has(mbid)) return rawCache.get(mbid);
-    // 1) Recherche limitée aux sorties officielles (écarte bootlegs, promos, démos)
+    // 1) Official releases only (skips bootlegs, promos, demos)
     const q = encodeURIComponent(`arid:${mbid} AND (primarytype:album OR primarytype:ep) AND status:official`);
     let all = await pagedFetch((off) => `/release-group?query=${q}&limit=100&offset=${off}`, 'count');
-    // 2) Repli : tous les release groups de l'artiste si rien d'officiel n'est référencé
+    // 2) Fallback: all of the artist's release groups if nothing official is listed
     if (!all.length) all = await pagedFetch((off) => `/release-group?artist=${mbid}&type=album|ep&limit=100&offset=${off}`, 'release-group-count');
     rawCache.set(mbid, all);
     return all;
@@ -98,7 +98,7 @@
     const all = [];
     let offset = 0, total = Infinity;
     while (offset < total && offset < 1000) {
-      setStatus(`Chargement de la discographie… (${all.length}${Number.isFinite(total) ? `/${total}` : ''})`);
+      setStatus(`Loading discography… (${all.length}${Number.isFinite(total) ? `/${total}` : ''})`);
       const d = await mbFetch(pathAt(offset));
       total = d[countKey] ?? 0;
       const page = d['release-groups'] || [];
@@ -121,7 +121,7 @@
       rg['first-release-date'] &&
       (rg['secondary-types'] || []).every((t) => allowedSecondary.has(t)));
 
-    // dédoublonnage par titre : on garde la sortie la plus ancienne
+    // dedupe by title: keep the earliest release
     const byTitle = new Map();
     for (const rg of kept) {
       const k = norm(rg.title);
@@ -154,7 +154,7 @@
       try {
         state.fetched = filterReleaseGroups(await fetchReleaseGroups(mbid));
       } catch (e) {
-        setStatus(`Erreur MusicBrainz : ${e.message}. Vous pouvez ajouter les albums manuellement.`, true);
+        setStatus(`MusicBrainz error: ${e.message}. You can add albums manually.`, true);
       }
     }
     syncOrder();
@@ -162,20 +162,20 @@
     const n = albums().length;
     if (mbid && !el.status.classList.contains('error')) {
       setStatus(n
-        ? `${n} sortie${n > 1 ? 's' : ''} pour ${name}. Il en manque ? Ajoutez-les en bas de la liste.`
-        : `Aucune sortie trouvée pour ${name} avec ces filtres. Ajoutez des albums manuellement ou élargissez les filtres.`);
+        ? `${n} release${n > 1 ? 's' : ''} for ${name}. Something missing? Add it at the bottom of the list.`
+        : `No releases found for ${name} with these filters. Add albums manually or broaden the filters.`);
     }
     if (!n) el.addDetails.open = true;
   }
 
-  // ---------- Modèle ----------
+  // ---------- Model ----------
   function albums() {
     const removed = new Set(state.removed);
     return [...state.fetched.filter((a) => !removed.has(a.id)), ...state.manual];
   }
   const chrono = (a, b) => (a.date || String(a.year)).localeCompare(b.date || String(b.year)) || a.title.localeCompare(b.title);
 
-  /** Garde l'ordre sauvegardé, ajoute les nouveaux albums à la fin (ordre chronologique). */
+  /** Keeps the saved order, appends new albums at the end (chronologically). */
   function syncOrder() {
     const list = albums();
     const ids = new Set(list.map((a) => a.id));
@@ -190,7 +190,7 @@
     return state.order.map((id) => map.get(id)).filter(Boolean);
   }
 
-  // ---------- Liste triable ----------
+  // ---------- Sortable list ----------
   function coverImg(a, size) {
     if (!a.cover) return `<div class="noimg" aria-hidden="true">♪</div>`;
     return `<img src="${esc(a.cover)}" alt="" width="${size}" height="${size}" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'noimg',textContent:'♪'}))">`;
@@ -204,9 +204,9 @@
         ${coverImg(a, 40)}
         <div class="meta">
           <div class="title" title="${esc(a.title)}">${esc(a.title)}</div>
-          <div class="year">${a.year}${a.manual ? '<span class="manual">ajouté</span>' : ''}</div>
+          <div class="year">${a.year}${a.manual ? '<span class="manual">added</span>' : ''}</div>
         </div>
-        <button type="button" class="remove" title="Retirer de la liste" aria-label="Retirer ${esc(a.title)}">×</button>
+        <button type="button" class="remove" title="Remove from list" aria-label="Remove ${esc(a.title)}">×</button>
       </li>`).join('');
 
     if (!sortable && window.Sortable) {
@@ -232,7 +232,7 @@
     syncOrder(); save(); render();
   });
 
-  // ---------- Graphique ----------
+  // ---------- Chart ----------
   const SVGNS = 'http://www.w3.org/2000/svg';
   function svgEl(tag, attrs = {}, parent) {
     const n = document.createElementNS(SVGNS, tag);
@@ -241,7 +241,7 @@
     return n;
   }
 
-  /** Courbe monotone (Fritsch–Carlson) : ne dépasse jamais les points, donc reste dans le cadre. */
+  /** Monotone curve (Fritsch–Carlson): never overshoots the points, so it stays in bounds. */
   function monotonePath(pts) {
     const n = pts.length;
     if (n === 0) return '';
@@ -272,7 +272,7 @@
     const rankedList = ranked();
     const N = rankedList.length;
     el.chart.innerHTML = '';
-    if (!N) { el.chart.innerHTML = '<p class="empty">Aucun album à afficher.</p>'; return; }
+    if (!N) { el.chart.innerHTML = '<p class="empty">No albums to display.</p>'; return; }
 
     const rankOf = new Map(rankedList.map((a, i) => [a.id, i + 1]));
     const timeline = [...rankedList].sort(chrono);
@@ -282,9 +282,9 @@
       grid: cssVar('--grid'), accent: cssVar('--accent'),
     };
 
-    // Géométrie : espacement horizontal FIXE entre sorties, indépendant des années.
-    // Le pas s'adapte à la largeur dispo ; sous DENSE_STEP on passe en mode compact
-    // (pochettes réduites, libellés en diagonale). Sous MIN_STEP, défilement horizontal.
+    // Geometry: FIXED horizontal spacing between releases, regardless of years.
+    // The step adapts to the available width; below DENSE_STEP we switch to compact mode
+    // (smaller covers, diagonal labels). Below MIN_STEP, horizontal scrolling.
     const MIN_STEP = 30, DENSE_STEP = 104, LABEL_LEN = 170;
     const avail = Math.max(el.chart.clientWidth, 320);
     const padT = 48, padR = 72;
@@ -303,14 +303,14 @@
     const labelW = dense ? LABEL_LEN : Math.min(2 * padR - 8, Math.max(80, (N > 1 ? step : 200) - 12));
 
     const svg = svgEl('svg', { width, height, viewBox: `0 0 ${width} ${height}`, role: 'img',
-      'aria-label': `Classement des albums de ${state.name} dans l'ordre chronologique`,
+      'aria-label': `${state.name} albums ranking in chronological order`,
       'font-family': 'system-ui, -apple-system, Segoe UI, Roboto, sans-serif' });
 
-    // Titre (utile pour l'export)
+    // Title (useful for the export)
     const ttl = svgEl('text', { x: 16, y: 22, fill: C.text, 'font-size': 15, 'font-weight': 700 }, svg);
-    ttl.textContent = `${state.name} — mon classement`;
+    ttl.textContent = `${state.name} — my ranking`;
 
-    // Grille horizontale (un trait par rang, allégée si beaucoup d'albums)
+    // Horizontal grid (one line per rank, thinned out when there are many albums)
     const g = svgEl('g', {}, svg);
     const every = N <= 15 ? 1 : Math.ceil(N / 12);
     for (let r = 1; r <= N; r++) {
@@ -320,11 +320,11 @@
       lbl.textContent = `#${r}`;
     }
 
-    // Courbe + aire
+    // Curve + area
     const area = svgEl('path', { fill: C.accent, 'fill-opacity': 0.12 }, svg);
     const curve = svgEl('path', { fill: 'none', stroke: C.accent, 'stroke-width': 2.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
 
-    // Colonnes : guide, point, pochette, titre, année, zone de survol
+    // Columns: guide, dot, cover, title, year, hover area
     const dots = [];
     const labels = [];
     const defs = svgEl('defs', {}, svg);
@@ -339,14 +339,15 @@
       const clipId = `clip-${i}`;
       const cp = svgEl('clipPath', { id: clipId }, defs);
       svgEl('rect', { x: cx, y: cy, width: cover, height: cover, rx: 3 }, cp);
-      svgEl('rect', { x: cx, y: cy, width: cover, height: cover, rx: 3, fill: C.grid }, col);
+      const ph = svgEl('rect', { class: 'cover', x: cx, y: cy, width: cover, height: cover, rx: 3, fill: C.grid }, col);
+      if (a.cover) ph.dataset.href = a.cover; // read by the PNG export
       if (a.cover) {
         const img = svgEl('image', { x: cx, y: cy, width: cover, height: cover, href: a.cover, 'clip-path': `url(#${clipId})`, preserveAspectRatio: 'xMidYMid slice' }, col);
         img.addEventListener('error', () => img.remove());
       }
       svgEl('title', {}, col).textContent = `${a.title} (${a.year})`;
       if (dense) {
-        // libellé en diagonale : « année · titre », qui descend vers la gauche
+        // diagonal label: “year · title”, slanting down to the left
         const ly = cy + cover + 12;
         const t = svgEl('text', { x: x + 4, y: ly, 'text-anchor': 'end', 'dominant-baseline': 'hanging',
           transform: `rotate(-45 ${x + 4} ${ly})`, fill: C.text, 'font-size': 12 }, col);
@@ -369,13 +370,13 @@
 
     el.chart.appendChild(svg);
 
-    // Tronque les titres trop longs pour la place disponible
+    // Truncate titles that are too long for the available space
     labels.forEach(([t, node]) => {
       let s = node.firstChild.nodeValue;
       while (s.length > 1 && t.getComputedTextLength() > labelW) { s = s.slice(0, -1); node.firstChild.nodeValue = s.trimEnd() + '…'; }
     });
 
-    // Animation des points vers leur nouveau rang
+    // Animate dots to their new rank
     const target = timeline.map((a) => yOf(rankOf.get(a.id)));
     const from = timeline.map((a, i) => prevY.get(a.id) ?? target[i]);
     const baseY = padT + plotH;
@@ -400,7 +401,7 @@
     const tip = el.tooltip;
     tip.innerHTML = `${a.cover ? `<img src="${esc(a.cover)}" alt="">` : ''}
       <div><strong>${esc(a.title)}</strong><span>${a.year}${a.type ? ` · ${esc(a.type)}` : ''}</span><br>
-      <span>Rang ${rank} / ${N}</span></div>`;
+      <span>Rank ${rank} / ${N}</span></div>`;
     tip.hidden = false;
     const panel = el.chart.parentElement.getBoundingClientRect();
     const chartBox = el.chart.getBoundingClientRect();
@@ -416,7 +417,7 @@
     renderChart();
   }
 
-  // ---------- Ajout manuel ----------
+  // ---------- Manual add ----------
   function fileToDataUrl(file, max = 250) {
     return new Promise((resolve, reject) => {
       const img = new Image();
@@ -440,56 +441,133 @@
     if (!title || !year) return;
     let cover = el.addUrl.value.trim() || null;
     if (el.addFile.files[0]) {
-      try { cover = await fileToDataUrl(el.addFile.files[0]); } catch { setStatus("Impossible de lire l'image.", true); }
+      try { cover = await fileToDataUrl(el.addFile.files[0]); } catch { setStatus('Could not read the image.', true); }
     }
-    state.manual.push({ id: `manual-${Date.now()}`, title, year, date: String(year), cover, manual: true, type: 'Ajout manuel' });
+    state.manual.push({ id: `manual-${Date.now()}`, title, year, date: String(year), cover, manual: true, type: 'Manual entry' });
     syncOrder(); save(); render();
     el.addForm.reset();
-    setStatus(`« ${title} » ajouté en bas du classement.`);
+    setStatus(`“${title}” added at the bottom of the ranking.`);
   });
 
   // ---------- Export PNG ----------
-  async function toDataUrl(url) {
-    if (url.startsWith('data:')) return url;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error();
-    const blob = await res.blob();
-    return new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
+  // Covers are NOT embedded in the SVG: Safari often draws an SVG-as-image before its nested
+  // <image>s are decoded, so random covers went missing. Instead the SVG (without covers) is
+  // drawn first, then each cover is fetched (with retries) and drawn directly on the canvas.
+  const coverCache = new Map(); // url -> Promise<HTMLImageElement>
+
+  async function fetchBlob(url) {
+    let lastErr;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        // after a failure, bypass the HTTP cache (it may hold a copy cached without CORS headers)
+        const res = await fetch(url, { mode: 'cors', cache: attempt ? 'reload' : 'default' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.blob();
+      } catch (e) { lastErr = e; await sleep(400 * (attempt + 1)); }
+    }
+    throw lastErr;
+  }
+
+  function loadCover(url) {
+    if (!coverCache.has(url)) {
+      const p = fetchBlob(url).then((blob) => new Promise((resolve, reject) => {
+        const img = new Image();
+        const objUrl = URL.createObjectURL(blob);
+        img.onload = () => (img.decode ? img.decode().catch(() => {}) : Promise.resolve()).then(() => resolve(img));
+        img.onerror = () => { URL.revokeObjectURL(objUrl); reject(new Error('decode')); };
+        img.src = objUrl;
+      }));
+      p.catch(() => coverCache.delete(url)); // allow a retry on the next export
+      coverCache.set(url, p);
+    }
+    return coverCache.get(url);
+  }
+
+  /** Runs async tasks with limited concurrency (avoids being throttled by archive.org). */
+  async function pool(items, limit, fn) {
+    let i = 0;
+    const worker = async () => { while (i < items.length) { const k = i++; await fn(items[k], k); } };
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  }
+
+  function drawCover(ctx, img, x, y, size) {
+    // equivalent of preserveAspectRatio="xMidYMid slice" + rounded corners
+    const s = Math.min(img.naturalWidth, img.naturalHeight);
+    const sx = (img.naturalWidth - s) / 2, sy = (img.naturalHeight - s) / 2;
+    ctx.save();
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, size, size, 3); else ctx.rect(x, y, size, size);
+    ctx.clip();
+    ctx.drawImage(img, sx, sy, s, s, x, y, size, size);
+    ctx.restore();
+  }
+
+  function loadSvgImage(svgNode) {
+    const xml = new XMLSerializer().serializeToString(svgNode);
+    const url = URL.createObjectURL(new Blob([xml], { type: 'image/svg+xml;charset=utf-8' }));
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('svg'));
+      img.src = url;
+    }).finally(() => setTimeout(() => URL.revokeObjectURL(url), 1000));
+  }
+
+  const canvasToBlob = (canvas) => new Promise((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob'))), 'image/png'));
+
+  /** Blob URL + anchor attached to the DOM: data: URLs and detached anchors are unreliable in Safari. */
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = Object.assign(document.createElement('a'), { href: url, download: filename, rel: 'noopener' });
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    // fallback link if the browser blocked the automatic download
+    setStatus('PNG exported. Download didn’t start? ');
+    const link = Object.assign(document.createElement('a'), { href: url, download: filename, textContent: 'Click here to save it.' });
+    el.status.appendChild(link);
+    setTimeout(() => { URL.revokeObjectURL(url); link.remove(); }, 120000);
   }
 
   el.exportBtn.addEventListener('click', async () => {
     const svg = el.chart.querySelector('svg');
     if (!svg) return;
     el.exportBtn.disabled = true;
+    setStatus('Preparing PNG…');
     try {
-      const clone = svg.cloneNode(true);
-      clone.querySelectorAll('.hit, .guide').forEach((n) => n.remove());
-      const bg = svgEl('rect', { width: '100%', height: '100%', fill: cssVar('--surface') });
-      clone.insertBefore(bg, clone.firstChild);
-      await Promise.all([...clone.querySelectorAll('image')].map(async (img) => {
-        try { img.setAttribute('href', await toDataUrl(img.getAttribute('href'))); } catch { img.remove(); }
+      const covers = [...svg.querySelectorAll('rect.cover[data-href]')].map((r) => ({
+        href: r.dataset.href, x: +r.getAttribute('x'), y: +r.getAttribute('y'), size: +r.getAttribute('width'),
       }));
+      const clone = svg.cloneNode(true);
+      clone.querySelectorAll('.hit, .guide, image').forEach((n) => n.remove());
+      clone.insertBefore(svgEl('rect', { width: '100%', height: '100%', fill: cssVar('--surface') }), clone.firstChild);
       clone.setAttribute('xmlns', SVGNS);
-      const xml = new XMLSerializer().serializeToString(clone);
-      const url = URL.createObjectURL(new Blob([xml], { type: 'image/svg+xml' }));
-      const img = new Image();
-      await new Promise((r, j) => { img.onload = r; img.onerror = j; img.src = url; });
+
       const scale = 2, w = +svg.getAttribute('width'), h = +svg.getAttribute('height');
       const canvas = Object.assign(document.createElement('canvas'), { width: w * scale, height: h * scale });
       const ctx = canvas.getContext('2d');
       ctx.scale(scale, scale);
-      ctx.drawImage(img, 0, 0);
-      URL.revokeObjectURL(url);
-      const a = Object.assign(document.createElement('a'), { download: `${norm(state.name).replace(/ /g, '-') || 'albums'}-classement.png`, href: canvas.toDataURL('image/png') });
-      a.click();
+      ctx.drawImage(await loadSvgImage(clone), 0, 0, w, h);
+
+      let missing = 0;
+      await pool(covers, 4, async (c) => {
+        try { drawCover(ctx, await loadCover(c.href), c.x, c.y, c.size); } catch { missing++; }
+      });
+
+      const blob = await canvasToBlob(canvas);
+      downloadBlob(blob, `${norm(state.name).replace(/ /g, '-') || 'albums'}-ranking.png`);
+      if (missing) el.status.prepend(`${missing} cover${missing > 1 ? 's' : ''} could not be loaded. `);
     } catch (e) {
-      setStatus("Échec de l'export PNG.", true);
+      setStatus('PNG export failed.', true);
     } finally {
       el.exportBtn.disabled = false;
     }
   });
 
-  // ---------- Événements ----------
+  // ---------- Events ----------
+  let skipNextTrack = false;
   el.form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = el.input.value.trim();
@@ -497,22 +575,25 @@
     const url = new URL(location.href);
     url.searchParams.set('band', name);
     history.replaceState(null, '', url);
-    try { await searchArtist(name); } catch (err) { setStatus(`Erreur : ${err.message}`, true); }
-    // événement GoatCounter : quels groupes sont recherchés
-    window.goatcounter?.count?.({ path: `recherche/${norm(name).replace(/ /g, '-')}`, title: name, event: true });
+    document.title = `${name} · Album Graph`;
+    // GoatCounter: count each band URL (/?band=…) as a pageview. On initial load the page
+    // view is already counted by count.js with the ?band= query, so skip it there.
+    if (skipNextTrack) skipNextTrack = false;
+    else window.goatcounter?.count?.({ path: location.pathname + location.search, title: document.title });
+    try { await searchArtist(name); } catch (err) { setStatus(`Error: ${err.message}`, true); }
   });
 
-  el.select.addEventListener('change', () => pickCandidate(Number(el.select.value)).catch((err) => setStatus(`Erreur : ${err.message}`, true)));
+  el.select.addEventListener('change', () => pickCandidate(Number(el.select.value)).catch((err) => setStatus(`Error: ${err.message}`, true)));
 
   [el.fEp, el.fCompil, el.fLive].forEach((cb) => cb.addEventListener('change', () => {
     if (!state?.mbid) return;
     state.fetched = filterReleaseGroups(rawCache.get(state.mbid) || []);
     syncOrder(); save(); render();
-    setStatus(`${albums().length} sorties affichées.`);
+    setStatus(`${albums().length} releases shown.`);
   }));
 
   el.reset.addEventListener('click', () => {
-    if (!state || !confirm(`Effacer le classement, les ajouts et les suppressions pour ${state.name} ?`)) return;
+    if (!state || !confirm(`Clear the ranking, additions and removals for ${state.name}?`)) return;
     localStorage.removeItem(STORE_PREFIX + state.key);
     openArtist({ key: state.key, name: state.name, mbid: state.mbid });
   });
@@ -520,7 +601,7 @@
   let resizeTimer;
   window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => state && renderChart(), 150); });
 
-  // Lien partageable : ?band=Tool
+  // Shareable link: ?band=Tool
   const initial = new URLSearchParams(location.search).get('band');
-  if (initial) { el.input.value = initial; el.form.requestSubmit(); }
+  if (initial) { el.input.value = initial; skipNextTrack = true; el.form.requestSubmit(); }
 })();
