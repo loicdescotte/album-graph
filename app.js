@@ -22,7 +22,7 @@
 
   // ---------- State ----------
   let candidates = [];
-  const rawCache = new Map(); // mbid -> raw release groups
+  const rawCache = new Map(); // mbid|filters -> raw release groups
   let state = null;           // { key, name, mbid, fetched:[], manual:[], removed:[], order:[] }
   let prevY = new Map();      // id -> previous y, for the animation
   let sortable = null;
@@ -83,20 +83,52 @@
     await openArtist({ key: `mb:${a.id}`, name: a.name, mbid: a.id });
   }
 
+  // Secondary types known to MusicBrainz; the ones not enabled by the filters are excluded server side.
+  const SECONDARY_TYPES = ['compilation', 'live', 'soundtrack', 'spokenword', 'interview', 'audiobook',
+    'audio drama', 'remix', 'dj-mix', 'mixtape/street', 'demo', 'field recording'];
+  const SEARCH_MAX = 500; // the search API refuses offset + limit > 500
+
+  /** Lucene query for official releases matching the current filters. */
+  function officialQuery(mbid) {
+    const primaries = ['primarytype:album', ...(el.fEp.checked ? ['primarytype:ep'] : [])];
+    const allowed = new Set([...(el.fCompil.checked ? ['compilation'] : []), ...(el.fLive.checked ? ['live'] : [])]);
+    const excluded = allowed.size
+      ? SECONDARY_TYPES.filter((t) => !allowed.has(t)).map((t) => `NOT secondarytype:"${t}"`)
+      : ['NOT secondarytype:*'];
+    return [`arid:${mbid}`, `(${primaries.join(' OR ')})`, 'status:official', ...excluded].join(' AND ');
+  }
+
   async function fetchReleaseGroups(mbid) {
-    if (rawCache.has(mbid)) return rawCache.get(mbid);
-    // 1) Official releases only (skips bootlegs, promos, demos)
-    const q = encodeURIComponent(`arid:${mbid} AND (primarytype:album OR primarytype:ep) AND status:official`);
-    let all = await pagedFetch((off) => `/release-group?query=${q}&limit=100&offset=${off}`, 'count');
-    // 2) Fallback: all of the artist's release groups if nothing official is listed
-    if (!all.length) all = await pagedFetch((off) => `/release-group?artist=${mbid}&type=album|ep&limit=100&offset=${off}`, 'release-group-count');
-    rawCache.set(mbid, all);
+    const cacheKey = `${mbid}|${el.fEp.checked}|${el.fCompil.checked}|${el.fLive.checked}`;
+    if (rawCache.has(cacheKey)) return rawCache.get(cacheKey);
+    // 1) Search API, filtered server side: official releases with only the enabled types.
+    //    Usually a single request (e.g. Metallica studio albums = 12 results).
+    const q = encodeURIComponent(officialQuery(mbid));
+    const searchAt = (off) => `/release-group?query=${q}&limit=100&offset=${off}`;
+    setStatus('Loading discography…');
+    const first = await mbFetch(searchAt(0));
+    let all;
+    if (first.count > SEARCH_MAX) {
+      // 2) Too many results for the search API (e.g. live albums enabled for a prolific band):
+      //    browse API, no 500 cap; types are then filtered client side.
+      all = await browse(mbid, 'website-default');
+    } else if (first.count > 0) {
+      all = first['release-groups'] || [];
+      if (first.count > all.length) all.push(...await pagedFetch(searchAt, 'count', all.length));
+    } else {
+      // 3) Fallback: all of the artist's release groups if nothing official is listed
+      all = await browse(mbid, 'all');
+    }
+    rawCache.set(cacheKey, all);
     return all;
   }
 
-  async function pagedFetch(pathAt, countKey) {
+  const browse = (mbid, status) => pagedFetch((off) =>
+    `/release-group?artist=${mbid}&type=album|ep&release-group-status=${status}&limit=100&offset=${off}`, 'release-group-count');
+
+  async function pagedFetch(pathAt, countKey, startOffset = 0) {
     const all = [];
-    let offset = 0, total = Infinity;
+    let offset = startOffset, total = Infinity;
     while (offset < total && offset < 1000) {
       setStatus(`Loading discography… (${all.length}${Number.isFinite(total) ? `/${total}` : ''})`);
       const d = await mbFetch(pathAt(offset));
@@ -585,11 +617,17 @@
 
   el.select.addEventListener('change', () => pickCandidate(Number(el.select.value)).catch((err) => setStatus(`Error: ${err.message}`, true)));
 
-  [el.fEp, el.fCompil, el.fLive].forEach((cb) => cb.addEventListener('change', () => {
+  let filterToken = 0;
+  [el.fEp, el.fCompil, el.fLive].forEach((cb) => cb.addEventListener('change', async () => {
     if (!state?.mbid) return;
-    state.fetched = filterReleaseGroups(rawCache.get(state.mbid) || []);
-    syncOrder(); save(); render();
-    setStatus(`${albums().length} releases shown.`);
+    const token = ++filterToken, current = state;
+    try {
+      const raw = await fetchReleaseGroups(current.mbid);
+      if (token !== filterToken || state !== current) return; // a newer change or artist took over
+      state.fetched = filterReleaseGroups(raw);
+      syncOrder(); save(); render();
+      setStatus(`${albums().length} releases shown.`);
+    } catch (err) { setStatus(`MusicBrainz error: ${err.message}`, true); }
   }));
 
   el.reset.addEventListener('click', () => {
